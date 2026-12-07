@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BirdCam installer</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root { color-scheme: dark; --acc: #0a84ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #111316; color: #e8eaed; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 40px 20px 60px; }
+  h1 { font-size: 30px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 32px 0 8px; }
+  .sub { color: #9aa0a6; margin: 0 0 24px; }
+  .card { background: #1b1e22; border: 1px solid #2a2e33; border-radius: 14px; padding: 22px; }
+  ol { padding-left: 22px; margin: 8px 0 0; } li { margin: 6px 0; }
+  .ver { color: #9aa0a6; font-size: 14px; margin-top: 12px; }
+  esp-web-install-button button[slot=activate] { font: 600 17px system-ui, sans-serif; color: #fff; background: var(--acc); border: 0; border-radius: 10px; padding: 12px 22px; cursor: pointer; }
+  .warn { color: #f0b252; }
+  a { color: #4cb6ff; } code { background: #2a2e33; padding: 1px 6px; border-radius: 5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🐦 BirdCam</h1>
+  <p class="sub">A live Wi-Fi camera for watching your bird, on the Freenove ESP32-S3 WROOM CAM.</p>
+
+  <div class="card">
+    <esp-web-install-button manifest="manifest.json">
+      <button slot="activate">Install BirdCam</button>
+      <span slot="unsupported" class="warn">Open this page in <b>Chrome</b> or <b>Edge</b> on a computer to install.</span>
+      <span slot="not-allowed" class="warn">This page needs to be opened over https.</span>
+    </esp-web-install-button>
+    <ol>
+      <li>Plug the camera board into your computer with a USB-C cable. Either port works; if one doesn't show up, try the other.</li>
+      <li>Click <b>Install BirdCam</b>, pick the board's port, and confirm. The first install erases the board.</li>
+      <li>When it finishes, it asks for your <b>Wi-Fi name and password</b> (a 2.4 GHz network). Enter them and it connects.</li>
+      <li>Click <b>Visit device</b>, or open <a href="http://birdcam.local">http://birdcam.local</a> on any phone or computer on your Wi-Fi.</li>
+    </ol>
+    <p class="ver">Version __VERSION__</p>
+  </div>
+
+  <h2>Updating</h2>
+  <p>Plug it in and click Install again; choose <b>Install BirdCam</b> (not erase) and your Wi-Fi settings are kept.</p>
+
+  <h2>If something goes wrong</h2>
+  <ul>
+    <li><b>The port doesn't appear:</b> try the other USB-C port, or a different cable (some cables are charge-only). On the port marked UART, Windows may need the CH343 driver from Freenove.</li>
+    <li><b>Install won't start:</b> hold the <b>BOOT</b> button, plug in the cable, let go, then click Install.</li>
+    <li><b>It skipped the Wi-Fi step or can't connect:</b> on your phone, join the Wi-Fi network <b>BirdCam-Setup</b> and pick your home network in the page that opens (or go to <code>192.168.4.1</code>).</li>
+    <li><b>birdcam.local doesn't open:</b> some routers and Android phones don't support <code>.local</code> names. Use the address shown at the end of the install, or find "birdcam" in your router's device list.</li>
+    <li><b>The live view says it's busy:</b> only one browser can watch at a time. Close it on the other device.</li>
+  </ul>
+</main>
+</body>
+</html>
