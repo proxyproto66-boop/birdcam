@@ -1,0 +1,29 @@
+name: Unpack uploaded files
+# Claude uploads changes as one archive (upload.tar.xz or upload.tar.gz) through the GitHub website.
+# This unpacks it into the repo, removes the archive and commits the result.
+on:
+  push:
+    paths: ['upload.tar.xz', 'upload.tar.gz']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack
+        run: |
+          set -e
+          A=$( (ls upload.tar.xz upload.tar.gz 2>/dev/null || true) | head -1)
+          [ -n "$A" ] || { echo "nothing to unpack"; exit 0; }
+          mkdir -p /tmp/u && tar -xf "$A" -C /tmp/u
+          # files listed in DELETE (one path per line) are removed first
+          if [ -f /tmp/u/DELETE ]; then while IFS= read -r p; do [ -n "$p" ] && rm -rf -- "$p"; done < /tmp/u/DELETE; rm /tmp/u/DELETE; fi
+          cp -a /tmp/u/. .
+          rm -f upload.tar.xz upload.tar.gz
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Unpack uploaded files"
+          git push
