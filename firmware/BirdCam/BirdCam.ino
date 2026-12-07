@@ -18,6 +18,9 @@ const char* HOST_NAME = "birdcam";   // → http://birdcam.local
 
 #include "esp_camera.h"
 #include "img_converters.h"
+
+// a JPEG to send: the camera's own buffer, or one compressed here (owned, freed after sending)
+struct Jpeg { const uint8_t* buf = nullptr; size_t len = 0; uint8_t* owned = nullptr; };
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include <WiFi.h>
@@ -221,7 +224,6 @@ load().then(start).catch(()=>{ $('msg').textContent='Could not reach the camera.
 
 // ---------------- getting a JPEG ----------------
 // Hands back a JPEG for this frame: the camera's own, or one compressed here. Call jpegDone afterwards.
-struct Jpeg { const uint8_t* buf = nullptr; size_t len = 0; uint8_t* owned = nullptr; };
 bool toJpeg(camera_fb_t* fb, Jpeg& j) {
   if (fb->format == PIXFORMAT_JPEG) { j.buf = fb->buf; j.len = fb->len; return true; }
   uint8_t q = (uint8_t)constrain(100 - S.quality * 2, 30, 95);   // the page's quality (4 = best) on the 0-100 scale
