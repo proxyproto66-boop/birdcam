@@ -17,6 +17,7 @@
 const char* HOST_NAME = "birdcam";   // → http://birdcam.local
 
 #include "esp_camera.h"
+#include "img_converters.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include <WiFi.h>
@@ -55,6 +56,8 @@ bool online = false, portal = false;
 httpd_handle_t pageServer = nullptr, streamServer = nullptr;
 volatile uint32_t lastFrameMs = 0;      // when the camera last gave us a picture (for the self-check)
 volatile bool streaming = false;
+bool softJpeg = false, cameraOk = false;                  // the sensor can't make JPEGs itself, so the ESP32 compresses each frame
+const char* sensorName = "unknown";
 
 // ---------------- settings that are remembered ----------------
 struct Settings {
@@ -87,13 +90,16 @@ void saveSettings() {
 void applySettings() {
   sensor_t* s = esp_camera_sensor_get();
   if (!s) return;
-  s->set_framesize(s, (framesize_t)S.size);
-  s->set_quality(s, S.quality);
-  s->set_brightness(s, S.brightness);
-  s->set_contrast(s, S.contrast);
-  s->set_saturation(s, S.saturation);
-  s->set_hmirror(s, S.hflip);
-  s->set_vflip(s, S.vflip);
+  // not every sensor has every setting, so only call the ones it has
+  int size = S.size;
+  if (softJpeg && size > FRAMESIZE_SVGA) size = FRAMESIZE_SVGA;   // raw frames above 800x600 are too slow to compress
+  if (s->set_framesize) s->set_framesize(s, (framesize_t)size);
+  if (s->set_quality && !softJpeg) s->set_quality(s, S.quality);
+  if (s->set_brightness) s->set_brightness(s, S.brightness);
+  if (s->set_contrast) s->set_contrast(s, S.contrast);
+  if (s->set_saturation) s->set_saturation(s, S.saturation);
+  if (s->set_hmirror) s->set_hmirror(s, S.hflip);
+  if (s->set_vflip) s->set_vflip(s, S.vflip);
 }
 
 // ---------------- camera ----------------
@@ -116,8 +122,22 @@ bool startCamera() {
   if (!psramFound()) { c.frame_size = FRAMESIZE_SVGA; LOG("No PSRAM found. Limited to 800x600.\n"); }
 
   esp_err_t err = esp_camera_init(&c);
+  if (err == ESP_ERR_NOT_SUPPORTED) {
+    // this camera can't make JPEGs: take raw frames and compress them on the ESP32 instead
+    LOG("This camera can't make JPEGs itself; compressing frames on the ESP32 instead.\n");
+    esp_camera_deinit();
+    c.pixel_format = PIXFORMAT_RGB565;
+    c.frame_size = FRAMESIZE_SVGA;
+    softJpeg = true;
+    err = esp_camera_init(&c);
+  }
   if (err != ESP_OK) { LOG("Camera did not start (error 0x%x). Check the camera ribbon cable.\n", err); return false; }
   sensor_t* s = esp_camera_sensor_get();
+  if (s) {
+    camera_sensor_info_t* info = esp_camera_sensor_get_info(&s->id);
+    if (info) sensorName = info->name;
+    LOG("Camera: %s (id 0x%x)%s\n", sensorName, s->id.PID, softJpeg ? ", software JPEG" : "");
+  }
   if (s && s->id.PID == OV3660_PID) { s->set_vflip(s, 1); s->set_brightness(s, 1); s->set_saturation(s, -2); }   // some boards ship with an OV3660
   applySettings();
   lastFrameMs = millis();
@@ -171,6 +191,7 @@ label span:last-child{text-align:right;color:#9aa0a6}input[type=range]{width:100
   <label class="chk">Flip upside down<input type="checkbox" id="vflip"></label>
   <label class="chk">Blink the board's light while watching<input type="checkbox" id="led"></label>
   <p class="note">Lower quality numbers look better but stream slower. 640×480 is the best balance for smooth video.</p>
+  <p class="note" id="sensor"></p>
   <p class="note">Still image for other gadgets: <a id="capLink" href="/capture" style="color:#4cb6ff">/capture</a></p>
  </aside>
 </main>
@@ -186,6 +207,7 @@ $('play').onclick=()=>playing?stop():start();
 $('snap').onclick=()=>{ const a=document.createElement('a'); a.href='/capture?t='+Date.now(); a.download='birdcam-'+new Date().toISOString().replace(/[:.]/g,'-')+'.jpg'; a.click(); };
 $('full').onclick=()=>{ const v=$('view'); (document.fullscreenElement?document.exitFullscreen():v.requestFullscreen?.()); };
 async function load(){ const s=await (await fetch('/status')).json();
+  $('sensor').textContent = s.sensor==='unknown' ? 'The camera did not start: check its ribbon cable.' : `Camera: ${s.sensor}${s.soft?' (compressed on the ESP32, up to 800×600)':''}`;
   $('size').value=s.size; for(const k of ['quality','brightness','contrast','saturation']){ $(k).value=s[k]; $(k+'V').textContent=s[k]; }
   for(const k of ['hflip','vflip','led']) $(k).checked=!!s[k]; }
 function set(k,v){ fetch(`/set?${k}=${v}`).then(r=>{ if(!r.ok) throw 0; }).catch(()=>{}); }
@@ -197,6 +219,18 @@ setInterval(async()=>{ try{ const s=await (await fetch('/fps')).json(); $('fps')
 load().then(start).catch(()=>{ $('msg').textContent='Could not reach the camera.'; });
 </script></body></html>)HTML";
 
+// ---------------- getting a JPEG ----------------
+// Hands back a JPEG for this frame: the camera's own, or one compressed here. Call jpegDone afterwards.
+struct Jpeg { const uint8_t* buf = nullptr; size_t len = 0; uint8_t* owned = nullptr; };
+bool toJpeg(camera_fb_t* fb, Jpeg& j) {
+  if (fb->format == PIXFORMAT_JPEG) { j.buf = fb->buf; j.len = fb->len; return true; }
+  uint8_t q = (uint8_t)constrain(100 - S.quality * 2, 30, 95);   // the page's quality (4 = best) on the 0-100 scale
+  if (!frame2jpg(fb, q, &j.owned, &j.len)) return false;
+  j.buf = j.owned;
+  return true;
+}
+void jpegDone(Jpeg& j) { if (j.owned) free(j.owned); j.owned = nullptr; }
+
 // ---------------- handlers ----------------
 static esp_err_t pageHandler(httpd_req_t* req) {
   httpd_resp_set_type(req, "text/html");
@@ -207,19 +241,22 @@ static esp_err_t captureHandler(httpd_req_t* req) {
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) { httpd_resp_send_500(req); return ESP_FAIL; }
   lastFrameMs = millis();
+  Jpeg j;
+  if (!toJpeg(fb, j)) { esp_camera_fb_return(fb); httpd_resp_send_500(req); return ESP_FAIL; }
   httpd_resp_set_type(req, "image/jpeg");
   httpd_resp_set_hdr(req, "Content-Disposition", "inline; filename=birdcam.jpg");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-  esp_err_t r = httpd_resp_send(req, (const char*)fb->buf, fb->len);
+  esp_err_t r = httpd_resp_send(req, (const char*)j.buf, j.len);
+  jpegDone(j);
   esp_camera_fb_return(fb);
   return r;
 }
 
 static esp_err_t statusHandler(httpd_req_t* req) {
-  char json[200];
-  snprintf(json, sizeof(json), "{\"size\":%d,\"quality\":%d,\"brightness\":%d,\"contrast\":%d,\"saturation\":%d,\"hflip\":%d,\"vflip\":%d,\"led\":%d}",
-           S.size, S.quality, S.brightness, S.contrast, S.saturation, S.hflip, S.vflip, S.led);
+  char json[260];
+  snprintf(json, sizeof(json), "{\"sensor\":\"%s\",\"soft\":%d,\"size\":%d,\"quality\":%d,\"brightness\":%d,\"contrast\":%d,\"saturation\":%d,\"hflip\":%d,\"vflip\":%d,\"led\":%d}",
+           sensorName, softJpeg ? 1 : 0, S.size, S.quality, S.brightness, S.contrast, S.saturation, S.hflip, S.vflip, S.led);
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
@@ -265,10 +302,13 @@ static esp_err_t streamHandler(httpd_req_t* req) {
     camera_fb_t* fb = esp_camera_fb_get();
     if (!fb) { r = ESP_FAIL; break; }
     lastFrameMs = millis();
-    frameBytes = fb->len;
-    int hl = snprintf(head, sizeof(head), "\r\n--" BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", (unsigned)fb->len);
+    Jpeg j;
+    if (!toJpeg(fb, j)) { esp_camera_fb_return(fb); r = ESP_FAIL; break; }
+    frameBytes = j.len;
+    int hl = snprintf(head, sizeof(head), "\r\n--" BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", (unsigned)j.len);
     r = httpd_resp_send_chunk(req, head, hl);
-    if (r == ESP_OK) r = httpd_resp_send_chunk(req, (const char*)fb->buf, fb->len);
+    if (r == ESP_OK) r = httpd_resp_send_chunk(req, (const char*)j.buf, j.len);
+    jpegDone(j);
     esp_camera_fb_return(fb);
     if (++n % 10 == 0) { uint32_t now = millis(), dt = now - t0; fpsNow = 10000.0f / (dt ? dt : 1); t0 = now; }
     if (S.led) digitalWrite(LED_PIN, (n / 8) % 2);
@@ -343,7 +383,8 @@ void setup() {
   }
   LOG("\nBirdCam v%d starting\n", FW_VERSION);
   loadSettings();
-  if (!startCamera()) { delay(5000); ESP.restart(); }
+  cameraOk = startCamera();
+  if (!cameraOk) LOG("Carrying on without the camera so the page still works; it will show the problem.\n");
 
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(HOST_NAME);
@@ -380,7 +421,7 @@ void loop() {
       if (millis() - offSince > 300000) ESP.restart();
     } else offSince = 0;
     // camera self-check when nobody is watching: grab a frame now and then; if it fails twice, restart
-    if (!streaming && millis() - lastFrameMs > 60000) {
+    if (cameraOk && !streaming && millis() - lastFrameMs > 60000) {
       camera_fb_t* fb = esp_camera_fb_get();
       if (fb) { esp_camera_fb_return(fb); lastFrameMs = millis(); }
       else { static int fails = 0; if (++fails >= 2) { LOG("Camera not answering, restarting.\n"); ESP.restart(); } }
