@@ -1,0 +1,81 @@
+name: Build and publish
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['upload.tar.xz', 'upload.tar.gz']
+  workflow_run:
+    workflows: ["Unpack uploaded files"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  ESP32_URL: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli core update-index --additional-urls "$ESP32_URL"
+          arduino-cli core install esp32:esp32@3.3.12 --additional-urls "$ESP32_URL"
+          arduino-cli lib install WiFiManager "Improv WiFi Library"
+      - name: Set version
+        run: |
+          sed -i "s/^#define FW_VERSION 0 /#define FW_VERSION ${GITHUB_RUN_NUMBER} /" firmware/BirdCam/BirdCam.ino
+          grep -n "define FW_VERSION" firmware/BirdCam/BirdCam.ino
+      - name: Compile
+        run: |
+          arduino-cli compile \
+            --fqbn "esp32:esp32:esp32s3:FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB,CDCOnBoot=cdc" \
+            --additional-urls "$ESP32_URL" --output-dir build firmware/BirdCam
+          ls -la build
+      - name: Make single flashable image
+        run: |
+          if [ -f build/BirdCam.ino.merged.bin ]; then
+            cp build/BirdCam.ino.merged.bin BirdCam.bin
+          else
+            pip install esptool
+            BOOT_APP0=$(find ~/.arduino15 -name boot_app0.bin | head -1)
+            python -m esptool --chip esp32s3 merge_bin -o BirdCam.bin \
+              --flash_mode dio --flash_freq 80m --flash_size 8MB \
+              0x0 build/BirdCam.ino.bootloader.bin \
+              0x8000 build/BirdCam.ino.partitions.bin \
+              0xe000 "$BOOT_APP0" \
+              0x10000 build/BirdCam.ino.bin
+          fi
+          ls -la BirdCam.bin
+      - name: Assemble site
+        run: |
+          mkdir site
+          cp web/* site/
+          cp BirdCam.bin site/
+          sed -i "s/__VERSION__/${GITHUB_RUN_NUMBER}/g" site/manifest.json site/index.html
+          ls -la site
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: firmware
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
